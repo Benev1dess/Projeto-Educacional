@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Missão Robô — Simulador Interativo de Sensores e Sequências</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --txt:#f8fafc; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --acc:#38bdf8; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--txt); padding:16px; }
+    .app { max-width:920px; margin:0 auto; display:grid; gap:14px; }
+    header, .panel { background:var(--card); border-radius:12px; padding:14px 16px; }
+    header { display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; align-items:center; }
+    .grid-wrap { display:grid; grid-template-columns: 320px 1fr; gap:14px; }
+    @media (max-width:760px) { .grid-wrap { grid-template-columns:1fr; } }
+    .board { display:grid; grid-template-columns:repeat(5,56px); gap:4px; justify-content:center; padding:8px; background:#0b1220; border-radius:10px; }
+    .cell { width:56px; height:56px; border-radius:8px; background:#1e293b; display:grid; place-items:center; font-size:22px; border:1px solid #334155; }
+    .wall { background:#475569; }
+    .goal { background:#14532d; border-color:var(--ok); }
+    .btns, .seq { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+    button { border:0; border-radius:8px; padding:8px 12px; font-weight:600; cursor:pointer; background:#334155; color:var(--txt); }
+    button.primary { background:var(--acc); color:#0f172a; }
+    .chip { background:#0f172a; border:1px solid #475569; border-radius:8px; padding:6px 10px; font-size:13px; display:flex; gap:6px; align-items:center; }
+    .chip button { padding:0 6px; background:transparent; color:#fca5a5; }
+    .feedback { margin-top:10px; padding:10px 12px; border-radius:8px; background:#0f172a; border-left:4px solid var(--acc); font-size:14px; }
+    .feedback.err { border-color:var(--err); }
+    .feedback.ok { border-color:var(--ok); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div>
+        <strong>Missão Robô</strong> — Sensores e Sequências
+        <div id="missionDesc" style="font-size:13px;color:#cbd5e1;"></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <select id="levelSelect" style="padding:7px;border-radius:8px;background:#0f172a;color:#fff;border:1px solid #475569;"></select>
+        <button id="hintBtn">Dica</button>
+      </div>
+    </header>
+
+    <div class="grid-wrap">
+      <section class="panel">
+        <div id="board" class="board"></div>
+        <div id="sensorStatus" style="margin-top:8px;font-size:13px;color:#94a3b8;">Sensor frontal: livre</div>
+      </section>
+
+      <section class="panel">
+        <div><strong>Blocos disponíveis:</strong></div>
+        <div class="btns">
+          <button data-cmd="F">⬆️ Avançar</button>
+          <button data-cmd="L">↪️ Virar Esq.</button>
+          <button data-cmd="R">↩️ Virar Dir.</button>
+          <button data-cmd="SMART">🛡️ Avançar ou Desviar</button>
+        </div>
+
+        <div style="margin-top:12px;"><strong>Sua sequência:</strong></div>
+        <div id="seq" class="seq"></div>
+
+        <div class="btns" style="margin-top:14px;">
+          <button class="primary" id="runBtn">▶️ Executar</button>
+          <button id="stepBtn">⏭️ Passo</button>
+          <button id="clearBtn">🗑️ Limpar</button>
+          <button id="resetBtn">↺ Reiniciar Robô</button>
+        </div>
+
+        <div id="feedback" class="feedback">Monte os comandos para levar o robô até a bandeira 🏁.</div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const LEVELS = [
+      {
+        name: "Fase 1: Rota Direta",
+        desc: "Leve o robô até a bandeira em linha reta.",
+        size: 5, start: [2,0], dir: 1, goal: [2,4], walls: [],
+        hints: ["Conte quantas casas faltam até a bandeira.", "Use 4 blocos de Avançar."]
+      },
+      {
+        name: "Fase 2: Obstáculo no Meio",
+        desc: "Há um bloco no caminho. Desvie para cima ou para baixo e alcance a meta.",
+        size: 5, start: [2,0], dir: 1, goal: [2,4], walls: [[2,2]],
+        hints: ["Se parar diante do obstáculo, vire à esquerda (cima) ou à direita (baixo).", "Ex.: Avançar -> Virar Esq -> Avançar -> Virar Dir -> Avançar -> Avançar -> Virar Dir -> Avançar -> Virar Esq -> Avançar."]
+      },
+      {
+        name: "Fase 3: Sensor Inteligente",
+        desc: "Use 'Avançar ou Desviar' para contornar o bloqueio duplo.",
+        size: 5, start: [2,0], dir: 1, goal: [1,4], walls: [[2,2],[2,3]],
+        hints: ["O bloco 'Avançar ou Desviar' tenta contornar para a esquerda quando detecta parede à frente.", "Combine com ajustes de direção até alcançar a linha 1, coluna 4."]
+      }
+    ];
+    const DIRS = [[-1,0],[0,1],[1,0],[0,-1]];
+    const ARROWS = ["⬆️","➡️","⬇️","⬅️"];
+    const LABELS = { F:"⬆️ Avançar", L:"↪️ Esq.", R:"↩️ Dir.", SMART:"🛡️ Desviar" };
+
+    let lvlIdx = 0, seq = [], bot = {r:0,c:0,d:1}, hintStep = 0, timer = null, pc = 0;
+    const el = id => document.getElementById(id);
+
+    function init() {
+      LEVELS.forEach((l,i) => {
+        const opt = document.createElement("option");
+        opt.value = i; opt.textContent = l.name;
+        el("levelSelect").appendChild(opt);
+      });
+      el("levelSelect").onchange = e => { stopRun(); lvlIdx = +e.target.value; seq = []; loadLevel(); };
+      document.querySelectorAll("[data-cmd]").forEach(b => b.onclick = () => { seq.push(b.dataset.cmd); renderSeq(); });
+      el("clearBtn").onclick = () => { stopRun(); seq = []; renderSeq(); setFb("Sequência limpa."); };
+      el("resetBtn").onclick = () => { stopRun(); loadLevel(false); };
+      el("stepBtn").onclick = () => stepOnce();
+      el("runBtn").onclick = () => runAuto();
+      el("hintBtn").onclick = () => {
+        const h = LEVELS[lvlIdx].hints;
+        setFb("Dica: " + h[hintStep % h.length]);
+        hintStep++;
+      };
+      loadLevel();
+    }
+
+    function loadLevel(resetHint = true) {
+      const L = LEVELS[lvlIdx];
+      bot = { r: L.start[0], c: L.start[1], d: L.dir };
+      pc = 0;
+      if (resetHint) hintStep = 0;
+      el("missionDesc").textContent = L.desc;
+      renderBoard(); renderSeq();
+      setFb("Pronto para testar na " + L.name + ".");
+    }
+
+    function isWall(r,c) {
+      const L = LEVELS[lvlIdx];
+      return r<0 || c<0 || r>=L.size || c>=L.size || L.walls.some(([wr,wc]) => wr===r && wc===c);
+    }
+
+    function renderBoard() {
+      const L = LEVELS[lvlIdx], b = el("board");
+      b.innerHTML = "";
+      for (let r=0;r<L.size;r++) for (let c=0;c<L.size;c++) {
+        const d = document.createElement("div");
+        d.className = "cell";
+        if (L.walls.some(([wr,wc])=>wr===r&&wc===c)) d.classList.add("wall");
+        if (L.goal[0]===r && L.goal[1]===c) { d.classList.add("goal"); d.textContent = "🏁"; }
+        if (bot.r===r && bot.c===c) d.textContent = ARROWS[bot.d];
+        b.appendChild(d);
+      }
+      const [dr,dc] = DIRS[bot.d];
+      el("sensorStatus").textContent = "Sensor frontal: " + (isWall(bot.r+dr, bot.c+dc) ? "obstáculo detectado ⚠️" : "livre");
+    }
+
+    function renderSeq() {
+      const s = el("seq"); s.innerHTML = "";
+      seq.forEach((cmd,i) => {
+        const chip = document.createElement("div");
+        chip.className = "chip";
+        chip.innerHTML = `<span>${i+1}. ${LABELS[cmd]}</span><button title="Remover">×</button>`;
+        chip.querySelector("button").onclick = () => { seq.splice(i,1); renderSeq(); };
+        s.appendChild(chip);
+      });
+    }
+
+    function setFb(msg, type="") {
+      const f = el("feedback");
+      f.className = "feedback " + type;
+      f.textContent = msg;
+    }
+
+    function stopRun() { clearInterval(timer); timer = null; pc = 0; }
+
+    function stepOnce() {
+      if (!seq.length) return setFb("Adicione pelo menos um bloco antes de executar.", "err");
+      if (pc >= seq.length) return setFb("Fim da sequência. Ajuste os blocos ou clique em Reiniciar Robô.", "err");
+      const cmd = seq[pc++];
+      const [dr,dc] = DIRS[bot.d];
+
+      if (cmd === "L") bot.d = (bot.d + 3) % 4;
+      else if (cmd === "R") bot.d = (bot.d + 1) % 4;
+      else if (cmd === "F") {
+        const nr = bot.r + dr, nc = bot.c + dc;
+        if (isWall(nr,nc)) { stopRun(); renderBoard(); return setFb("Colisão! O sensor frontal detectou obstáculo ou borda.", "err"); }
+        bot.r = nr; bot.c = nc;
+      } else if (cmd === "SMART") {
+        const nr = bot.r + dr, nc = bot.c + dc;
+        if (!isWall(nr,nc)) { bot.r = nr; bot.c = nc; }
+        else {
+          const leftD = (bot.d + 3) % 4, [ldr,ldc] = DIRS[leftD];
+          if (!isWall(bot.r+ldr, bot.c+ldc)) { bot.d = leftD; bot.r += ldr; bot.c += ldc; }
+          else { stopRun(); renderBoard(); return setFb("Bloqueado em frente e à esquerda. Tente virar manualmente.", "err"); }
+        }
+      }
+      renderBoard();
+      const L = LEVELS[lvlIdx];
+      if (bot.r === L.goal[0] && bot.c === L.goal[1]) {
+        stopRun();
+        setFb("Missão concluída! O robô alcançou a bandeira.", "ok");
+      } else if (pc === seq.length) {
+        setFb("Sequência terminou antes da bandeira. Use Dica para ajustar.", "err");
+      }
+    }
+
+    function runAuto() {
+      stopRun();
+      loadLevel(false);
+      timer = setInterval(() => {
+        const prev = `${bot.r},${bot.c},${bot.d},${pc}`;
+        stepOnce();
+        const curr = `${bot.r},${bot.c},${bot.d},${pc}`;
+        if (prev === curr || !timer) stopRun();
+      }, 420);
+    }
+
+    init();
+  </script>
+</body>
+</html>
